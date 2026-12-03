@@ -539,7 +539,10 @@ function buildCityBlocks(scene, opts = null) {
       floorHeight: 3.35,
       litProbability: 0.52,
       warmth: 0.84,
-      seed: 137.7
+      seed: 137.7,
+      // Issue #430: per-unit storefront treatment variety on the
+      // ground floor (the recess families 6/8/9/12/13 only).
+      shopVariety: 1
     }],
     // 7: Arcade shophouse （騎樓） — red-brown brick-tone tile, wide piers,
     // deep ground-floor recess, straight rail balconies.
@@ -577,6 +580,9 @@ function buildCityBlocks(scene, opts = null) {
       litProbability: 0.55,
       warmth: 0.80,
       seed: 322.9,
+      // Issue #430: per-unit storefront treatment variety on the
+      // ground floor (the recess families 6/8/9/12/13 only).
+      shopVariety: 1,
       cornerPier: 0.4,
       tilePalette: [0xd9c49c, 0xd8b0a2, 0xc98d7e, 0xe6dcc9],
       accentColor: 0xa98f66,
@@ -602,6 +608,9 @@ function buildCityBlocks(scene, opts = null) {
       litProbability: 0.50,
       warmth: 0.78,
       seed: 433.1,
+      // Issue #430: per-unit storefront treatment variety on the
+      // ground floor (the recess families 6/8/9/12/13 only).
+      shopVariety: 1,
       cornerPier: 0.5,
       tilePalette: [0xcac2b4, 0xbfb7a8, 0xd2ccc0, 0xb3aa9a],
       accentEvery: 0,
@@ -699,6 +708,9 @@ function buildCityBlocks(scene, opts = null) {
       litProbability: 0.55,
       warmth: 0.80,
       seed: 719.1,
+      // Issue #430: per-unit storefront treatment variety on the
+      // ground floor (the recess families 6/8/9/12/13 only).
+      shopVariety: 1,
       cornerPier: 0.5,
       tilePalette: [0xb96a5e, 0xc98d7e, 0xd8b0a2, 0xe6dcc9],
       accentColor: 0x8a4a3c,
@@ -728,6 +740,9 @@ function buildCityBlocks(scene, opts = null) {
       litProbability: 0.52,
       warmth: 0.78,
       seed: 823.7,
+      // Issue #430: per-unit storefront treatment variety on the
+      // ground floor (the recess families 6/8/9/12/13 only).
+      shopVariety: 1,
       cornerPier: 0.5,
       tilePalette: [0xdcd8ce, 0xcfc9bd, 0xc4bcab, 0xe4e0d6],
       accentColor: 0x8f8578,
@@ -1153,6 +1168,36 @@ function buildCityBlocks(scene, opts = null) {
       if (shops.e) pushAwning('e', lot.x1 + 0.6, baseY + 3.8, (lot.z0 + lot.z1) / 2, 1.2, d - 1.6);
       if (shops.n) pushAwning('n', (lot.x0 + lot.x1) / 2, baseY + 3.8, lot.z0 - 0.6, w - 1.6, 1.2);
       if (shops.s) pushAwning('s', (lot.x0 + lot.x1) / 2, baseY + 3.8, lot.z1 + 0.6, w - 1.6, 1.2);
+    }
+    // 4c. Issue #430: per-unit awnings over the recessed storefronts —
+    // one instanced box per awning unit the adapter computed, reusing
+    // the avenue awning pool with noSign (the Taiwan band sign is
+    // painted in the shader — see the fill loop). The spans ride in
+    // through the commit options (o.storefrontAwnings /
+    // o.storefrontRecess, passed by populatePlannedLot like
+    // narrowShophouse — b.lot here is only the lot RECT, not the
+    // adapter lot, so the adapter fields are not on it). Spans are in
+    // metres from the recess face's start end (north for w/e, west
+    // for n/s — the same end the shader's bay 0 starts at), so awning
+    // edges land on unit edges. Narrow-shophouse lots are excluded
+    // upstream (step 4b already shades their whole face). y 3.8 above
+    // the seated base, protruding 1.2 m — the same height as 4b, so
+    // the #381 anchor invariant (every awning that carries a
+    // sign/spotlight sits at y 3.8) still holds, and these carry neither.
+    if (o.storefrontAwnings?.length && o.storefrontRecess && shopsOn !== 'none') {
+      const lot = b.lot;
+      const rec = o.storefrontRecess;
+      const baseY = parts.length ? parts[0].y0 : 0;
+      for (const a of o.storefrontAwnings) {
+        // The span (the larger dimension) must clear 1.5 m; the 1.2 m
+        // protrusion is the other dimension (same guard as 4b).
+        if (a.spanM < 1.5) continue;
+        const mid = a.startM + a.spanM / 2;
+        if (a.side === 'w') blk.awnings.push({ x: lot.x0 - 0.6, y: baseY + 3.8, z: rec.z0 + mid, w: 1.2, d: a.spanM, sideDir: -1, colorIdx: a.colorIdx, noSign: true });
+        else if (a.side === 'e') blk.awnings.push({ x: lot.x1 + 0.6, y: baseY + 3.8, z: rec.z0 + mid, w: 1.2, d: a.spanM, sideDir: 1, colorIdx: a.colorIdx, noSign: true });
+        else if (a.side === 'n') blk.awnings.push({ x: rec.x0 + mid, y: baseY + 3.8, z: lot.z0 - 0.6, w: a.spanM, d: 1.2, sideDir: -1, colorIdx: a.colorIdx, noSign: true });
+        else blk.awnings.push({ x: rec.x0 + mid, y: baseY + 3.8, z: lot.z1 + 0.6, w: a.spanM, d: 1.2, sideDir: 1, colorIdx: a.colorIdx, noSign: true });
+      }
     }
   }
 
@@ -2480,7 +2525,7 @@ function buildCityBlocks(scene, opts = null) {
       // (100% shopfronts on every face); the high-rise lobby tower (12)
       // takes the lowest share like 11, and the strip-tile mid-rise (13)
       // takes the mid-rise housing-led share like 9/10.
-      ? { cornice: false, roof: 'prewar', wtP: 0, shops: lot.shops ?? [0.85, 0.9, 0.45, 0.35, 0.35, 0.3, 0.3, 0.35][mat - 6], awnings: false, shopFaces: lot.shopFaces, narrowShophouse: lot.narrowShophouse }
+      ? { cornice: false, roof: 'prewar', wtP: 0, shops: lot.shops ?? [0.85, 0.9, 0.45, 0.35, 0.35, 0.3, 0.3, 0.35][mat - 6], awnings: false, shopFaces: lot.shopFaces, narrowShophouse: lot.narrowShophouse, storefrontAwnings: lot.storefrontAwnings, storefrontRecess: lot.storefront ? lot.storefront.recess : null }
       : mat >= 3
         ? { cornice: false, roof: 'mech', shops: lot.shops ?? 0.3, awnings: false, shopFaces: lot.shopFaces }
         : { roof: 'prewar', wtP: 0.35, shops: lot.shops ?? 0.3, awnings: false, shopFaces: lot.shopFaces });
@@ -2865,7 +2910,10 @@ function buildCityBlocks(scene, opts = null) {
   const MAX_WATER_TOWERS = 1400;
   const MAX_HVAC = 1600;
   const MAX_FIRE_ESCAPES = 2400;
-  const MAX_AWNINGS = 1800;
+  // Issue #430: 1800 held the 939 narrow-shophouse awnings (#390) plus
+  // a few landmark ones; the per-unit recess awnings add 9,602
+  // (census430), so the pool needs 10,541 + headroom.
+  const MAX_AWNINGS = 11000;
   const MAX_SHEDS = 300;
 
   // 1. Projecting horizontal stone cornices & parapet ledges

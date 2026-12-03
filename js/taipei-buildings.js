@@ -10275,6 +10275,78 @@ export function narrowShophouseFor(lot, shopsOn) {
   return true;
 }
 
+// --- Issue #430: per-unit awnings over the recessed storefronts --------
+// Pure data, consumed by js/buildings.js's commit step 4c like the
+// narrow-shophouse awnings (step 4b) — the adapter computes the spans,
+// the renderer places the instanced boxes, so the plan stays
+// byte-identical and no shared rand() is consumed. One awning per shop
+// UNIT (the #423 grouping), not per face: the refs show awnings over
+// individual shops in varied colours, and a single long canopy over a
+// 24 m frontage would read as one continuous slab. Narrow-shophouse
+// lots are excluded — step 4b already shades their whole face.
+//   - A unit gets an awning when a deterministic hash of the lot, the
+//     face and the unit's start bay falls under STOREFRONT_AWING_RATE.
+//     The hash is two mulberry32 draws from a seed of the lot's rounded
+//     coords, the face index and the unit start, so the census test and
+//     the renderer agree without any shared state.
+//   - Spans are in metres from the face's start end — north for w/e
+//     faces, west for n/s faces — the same end the shader's bay 0
+//     starts at (see facadeCell: `along` runs from the wall's corner,
+//     and the census's faceLen is the recess face). The pier inset is
+//     the same min(cornerPier, faceLen * 0.2) the shader applies, so
+//     awning edges land on unit edges (the trim posts), not mid-glass.
+//   - Colour is the second hash draw, weighted toward the refs' red
+//     and green: red 0.35 / green 0.30 / orange 0.13 / blue 0.12 /
+//     dark 0.10 (indices into js/buildings.js's awningPalette).
+export const STOREFRONT_AWING_RATE = 0.35;
+export const STOREFRONT_AWING_COLORS = [0, 1, 3, 2, 4];
+export const STOREFRONT_AWING_COLOR_CUTS = [0.35, 0.65, 0.78, 0.90, 1.01];
+export const STOREFRONT_AWING_MIN_SPAN_M = 1.5;
+
+export function storefrontAwnings(lot, shopsOn) {
+  if (shopsOn !== 'all') return [];
+  if (!lot.storefront?.recess) return [];
+  if (narrowShophouseFor(lot, shopsOn)) return [];
+  const rec = lot.storefront.recess;
+  const faces = lot.shopFaces;
+  if (!faces || !(faces.w || faces.e || faces.n || faces.s)) return [];
+  const tone = taipeiLotTone(lot);
+  const out = [];
+  const sides = ['w', 'e', 'n', 's'];
+  for (let si = 0; si < sides.length; si++) {
+    const side = sides[si];
+    if (!faces[side]) continue;
+    const faceLen = (side === 'w' || side === 'e') ? rec.z1 - rec.z0 : rec.x1 - rec.x0;
+    const fit = storefrontBaysFor(faceLen, lot.mat);
+    if (!fit) continue;
+    const layout = storefrontUnitLayout(faceLen, lot.mat, tone);
+    if (!layout) continue;
+    const pier = Math.min(STOREFRONT_UNIT_FACADES[lot.mat].cornerPier, faceLen * 0.2);
+    for (let ui = 0; ui < layout.length; ui++) {
+      const u = layout[ui];
+      const visStart = Math.max(u.start, 0);
+      const visEnd = Math.min(u.start + u.size, fit.bays);
+      if (visEnd - visStart < 1) continue;
+      const startM = pier + visStart * fit.bayWidth;
+      const endM = pier + visEnd * fit.bayWidth;
+      const spanM = endM - startM;
+      if (spanM < STOREFRONT_AWING_MIN_SPAN_M) continue;
+      const seed = (Math.imul(Math.round(lot.x0 * 4), 73856093)
+        ^ Math.imul(Math.round(lot.z0 * 4), 19349663)
+        ^ Math.imul(si + 1, 2654435761) ^ Math.imul(u.start + 64, 40503)) >>> 0;
+      const rnd = mulberry32(seed);
+      if (rnd() >= STOREFRONT_AWING_RATE) continue;
+      const hc = rnd();
+      let colorIdx = STOREFRONT_AWING_COLORS[STOREFRONT_AWING_COLORS.length - 1];
+      for (let ci = 0; ci < STOREFRONT_AWING_COLOR_CUTS.length; ci++) {
+        if (hc < STOREFRONT_AWING_COLOR_CUTS[ci]) { colorIdx = STOREFRONT_AWING_COLORS[ci]; break; }
+      }
+      out.push({ side, startM: Math.round(startM * 100) / 100, spanM: Math.round(spanM * 100) / 100, colorIdx });
+    }
+  }
+  return out;
+}
+
 // --- Issue #256: newer apartment massing ------------------------------
 // Pure data, consumed by js/buildings.js's populatePlannedLot like the
 // arcade parts above. The podium is the lot's own rect (massed by the
@@ -10912,6 +10984,9 @@ export function taipeiCityBlocksOptions(geodata, plan = planTaipeiBuildings(geod
       const shopsOn = taipeiShopsRoll(r);
       r.storefront = taipeiStorefrontParts(r, shopsOn);
       r.narrowShophouse = narrowShophouseFor(r, shopsOn);
+      // Issue #430: per-unit awnings over the recessed storefronts
+      // (pure data for commit step 4c; rides only in memory).
+      r.storefrontAwnings = storefrontAwnings(r, shopsOn);
       // Issue #56: vertical signs on a hashed subset of Taiwan-type lots.
       // Issue #354: the frontage lookup (computed once per lot above)
       // feeds the sign policy, so arterial frontages sign denser; the
