@@ -1373,6 +1373,13 @@ function createTileShophouseMaterial(opts = {}) {
     balconyPalette = [0xd8cfba, 0xcabfa8],
     signRate = 1.0, // share of shop bays carrying a coloured sign panel
     recess = 0.38, // ground-floor recess shadow depth (arcade depth)
+    // Issue #430: per-unit storefront treatment variety on the ground
+    // floor (lit / dim / shuttered / bright + readable doors) — opt-in
+    // per family via the facades table (the five recess families
+    // 6/8/9/12/13 only; F7 arcade and the 10/11 lobbies keep the old
+    // flat treatment). The cache key is JSON.stringify(opts), so the
+    // flag splits cache slots automatically.
+    shopVariety = 0,
     wallRoughness = 0.60,
     // Issue #240: far-detail fade, opt-in per material — see
     // createCurtainWallMaterial. The cache key is JSON.stringify(opts),
@@ -1620,6 +1627,56 @@ function createTileShophouseMaterial(opts = {}) {
       .mul(float(1.0).sub(smoothstep(0.66, 0.775, cellUV.y).mul(float(recess))));
     glassCol = mix(glassCol, shopInterior, isShopFloor);
 
+    // Issue #430: per-unit storefront treatment variety on the ground
+    // floor (shopVariety families only — the JS-level gate means the
+    // other families build no new nodes at all). One hash per shop unit
+    // (cell.unitId + boxSeed) picks the treatment, so every bay of a
+    // unit reads as one shop and neighbouring units read differently —
+    // the flat identical glass of current-ours.png came from every unit
+    // sharing one treatment. Ground floor only: the masks below carry
+    // cell.isGroundFloor, so upper shop floors (#380) keep the old
+    // path above byte-identical.
+    if (shopVariety) {
+      const treatHash = hash2D(vec2(cell.unitId.mul(1.71), boxSeed.mul(3.31)));
+      const isLit = step(treatHash, 0.42);
+      const isDim = step(0.42, treatHash).mul(step(treatHash, 0.62));
+      const isShut = step(0.62, treatHash).mul(step(treatHash, 0.82));
+      const isBright = step(0.82, treatHash);
+      // Shelf silhouettes in window-local coords: two shelf boards
+      // with goods ticks between them.
+      const shelfBoard = max(lineAA(winUV.y.sub(0.36), 0.018), lineAA(winUV.y.sub(0.63), 0.018));
+      const goodsCell = hash2D(vec2(floor(winUV.x.mul(9.0)), floor(winUV.y.mul(3.0))).add(boxSeed));
+      const goods = step(0.30, winUV.y).mul(step(winUV.y, 0.66)).mul(step(0.62, goodsCell));
+      const shelfShade = clamp(shelfBoard.mul(0.6).add(goods.mul(0.35)), 0.0, 0.85);
+      const litCol = bulbCol.mul(shopInteriorRaw).mul(1.15).mul(float(1.0).sub(shelfShade));
+      const dimCol = mix(bulbCol.mul(shopInteriorRaw), color(0x232a30), 0.55).mul(0.5)
+        .mul(float(1.0).sub(shelfShade.mul(0.5)));
+      // Roller shutter: alternating slats with shadow lines + a bottom bar.
+      const slat = step(0.5, fract(winUV.y.mul(11.0)));
+      const slatLine = lineAA(fract(winUV.y.mul(11.0)).sub(0.5), 0.05);
+      const shutCol = mix(color(0x8a8578), color(0x6b675e), slat)
+        .mul(float(1.0).sub(slatLine.mul(0.35)));
+      const shutBar = step(winUV.y, 0.07);
+      const shutColBar = mix(shutCol, color(0x4a463e), shutBar.mul(0.8));
+      // Bright display: brightest warm interior + shelves + a poster
+      // block (the 7-Eleven window posters), with a red top strip.
+      const poster = filteredPulse(winUV.x, 0.60, 0.93, fw.x)
+        .mul(filteredPulse(winUV.y, 0.42, 0.78, fw.y));
+      const posterStripe = filteredPulse(winUV.y, 0.70, 0.78, fw.y)
+        .mul(filteredPulse(winUV.x, 0.60, 0.93, fw.x));
+      let brightCol = bulbCol.mul(shopInteriorRaw).mul(1.35).mul(float(1.0).sub(shelfShade));
+      brightCol = mix(brightCol, color(0xe9e2cf), poster.mul(0.85));
+      brightCol = mix(brightCol, color(0xc23a2e), posterStripe.mul(0.8));
+      let treatCol = litCol.mul(isLit).add(dimCol.mul(isDim))
+        .add(shutColBar.mul(isShut)).add(brightCol.mul(isBright));
+      // The recess shadow line under the sign band, as on the old
+      // interior — but not on the shutter, which hangs at the facade
+      // plane, not behind the glass.
+      treatCol = treatCol.mul(float(1.0).sub(
+        smoothstep(0.66, 0.775, cellUV.y).mul(float(recess)).mul(float(1.0).sub(isShut))));
+      glassCol = mix(glassCol, treatCol, cell.isGroundFloor);
+    }
+
     // Issue #390: the 3D storefront's glass — mullions + transom frame
     // the shop glass into 落地窗 panels (the tile material used to paint
     // the shop interior with no frame at all), and the shop door bay
@@ -1638,6 +1695,39 @@ function createTileShophouseMaterial(opts = {}) {
       .mul(filteredPulse(cellUV.y, 0.40, 0.60, fw.y));
     glassCol = mix(glassCol, shopDoorGlass, cell.unitDoor.mul(isShopFloor));
     glassCol = mix(glassCol, color(0xd8d2c4), doorHandle.mul(cell.unitDoor).mul(isShopFloor));
+
+    // Issue #430: the shop door reads as a door — a dark entry recess
+    // with an ajar leaf and a stone step, instead of the darker-glass
+    // panel (disclosed weak in #390). Same door bays (cell.unitDoor),
+    // so the door census is untouched; ground floor only, so upper
+    // floors keep the darker-glass door above. The transom line from
+    // the #390 block is covered inside the opening — an open doorway
+    // has no top light. ~25% of doors show steps rising inside the
+    // opening (the staircase in the shophouse-row reference).
+    if (shopVariety) {
+      const inDoorWin = inWindow.mul(cell.unitDoor).mul(cell.isGroundFloor);
+      const doorDark = color(0x0e0c0a);
+      const leaf = filteredPulse(cellUV.x, 0.10, 0.54, fw.x)
+        .mul(filteredPulse(cellUV.y, 0.16, 0.86, fw.y));
+      const leafEdge = lineAA(cellUV.x.sub(0.54), 0.012)
+        .mul(filteredPulse(cellUV.y, 0.16, 0.86, fw.y));
+      const stepStrip = filteredPulse(cellUV.y, 0.10, 0.17, fw.y)
+        .mul(filteredPulse(cellUV.x, 0.05, 0.95, fw.x));
+      const stairHash = hash2D(vec2(cell.unitId.mul(2.3), boxSeed.mul(5.7)));
+      const hasStair = float(1.0).sub(step(0.25, stairHash));
+      const stairSteps = max(
+        max(
+          filteredPulse(cellUV.y, 0.30, 0.34, fw.y).mul(filteredPulse(cellUV.x, 0.58, 0.86, fw.x)),
+          filteredPulse(cellUV.y, 0.48, 0.52, fw.y).mul(filteredPulse(cellUV.x, 0.58, 0.78, fw.x))
+        ),
+        filteredPulse(cellUV.y, 0.66, 0.70, fw.y).mul(filteredPulse(cellUV.x, 0.58, 0.70, fw.x))
+      );
+      let doorCol = mix(doorDark, color(0x2b2320), leaf);
+      doorCol = mix(doorCol, color(0xd8cdb4), leafEdge.mul(0.9));
+      doorCol = mix(doorCol, color(0x9a917e), stepStrip.mul(0.85));
+      doorCol = mix(doorCol, color(0x8a8072), stairSteps.mul(hasStair).mul(0.8));
+      glassCol = mix(glassCol, doorCol, inDoorWin);
+    }
 
     col = mix(col, glassCol, inWindow);
 
@@ -1877,7 +1967,16 @@ function createTileShophouseMaterial(opts = {}) {
     const winEmit = aptRoom.rgb.mul(aptRoom.a).mul(inWindow).mul(cityUniforms.uInteriorGlow).mul(isShopFloor.oneMinus());
 
     const bulbCol = mix(color(0xff9a3c), color(0xffe8b0), hash2D(cellId.add(boxSeed.mul(5.0))));
-    const shopGlow = bulbCol.mul(inWindow).mul(isShopFloor).mul(cityUniforms.uInteriorGlow).mul(0.55);
+    // Issue #430: a shuttered shop does not glow at night, and a dim
+    // shop glows less — same per-unit hash as the colour node, ground
+    // floor only, and only on shopVariety families (the multiplier is
+    // 1 elsewhere, so the old glow is identical there).
+    const treatHashE = hash2D(vec2(cell.unitId.mul(1.71), boxSeed.mul(3.31)));
+    const shutE = step(0.62, treatHashE).mul(step(treatHashE, 0.82));
+    const dimE = step(0.42, treatHashE).mul(step(treatHashE, 0.62));
+    const shopGlowGate = float(1.0).sub(
+      cell.isGroundFloor.mul(float(shopVariety)).mul(shutE.mul(0.92).add(dimE.mul(0.55))));
+    const shopGlow = bulbCol.mul(inWindow).mul(isShopFloor).mul(cityUniforms.uInteriorGlow).mul(0.55).mul(shopGlowGate);
 
     // Sign panels glow softly at night; glyph bars stay darker than the
     // panel, like unlit lettering on a lit board.
